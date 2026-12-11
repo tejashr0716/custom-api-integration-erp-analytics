@@ -92,6 +92,7 @@ def test_part5_resilience_circuit_breaker_and_dlq():
     time.sleep(0.6)
     assert cb.can_execute() is True
     assert cb.state == "HALF_OPEN"
+    assert cb.can_execute() is False
     cb.record_success()
     assert cb.state == "CLOSED"
     print("✓ Test 4 Passed: Fault tolerance engine (Circuit Breaker & DLQ) verified.")

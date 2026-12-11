@@ -12,6 +12,7 @@ FastAPI Application Exposing:
 """
 
 import time
+import asyncio
 import uuid
 import json
 import logging
@@ -90,7 +91,7 @@ app.add_middleware(StructuredLoggingMiddleware)
 @app.get("/api/v1/monitoring/health")
 def get_health_telemetry():
     """Health & Telemetry endpoint for integration monitoring."""
-    is_healthy = circuit_breaker.can_execute()
+    is_healthy = circuit_breaker.state == "CLOSED"
     return {
         "status": "HEALTHY" if is_healthy else "DEGRADED",
         "circuit_breaker": circuit_breaker.state,
@@ -155,18 +156,15 @@ async def sync_sap_financial_batch(
         logger.info(f"Idempotent replay served for key: {effective_idempotency_key}", extra={"correlation_id": corr_id})
         return cached_result
 
-    # 3. Circuit Breaker Check
-    if not circuit_breaker.can_execute():
-        raise HTTPException(status_code=503, detail="Service Unavailable: Circuit breaker is OPEN (Downstream ERP unavailable)")
-
     # 4. HMAC Integrity Check (if headers provided)
     if x_hmac_signature and x_timestamp and x_nonce:
         raw_body = await request.body()
         is_valid, msg = verify_hmac_signature(raw_body, x_hmac_signature, x_timestamp, x_nonce)
         if not is_valid:
-            circuit_breaker.record_failure()
-            dlq.push({"raw_body": str(raw_body)}, msg, attempts=1, correlation_id=corr_id)
             raise HTTPException(status_code=403, detail=msg)
+
+    if not circuit_breaker.can_execute():
+        raise HTTPException(status_code=503, detail="Service Unavailable: Circuit breaker is OPEN (Downstream ERP unavailable)")
 
     # 5. Extract with Retry
     global last_extracted_docs
@@ -175,11 +173,15 @@ async def sync_sap_financial_batch(
             raw_docs, _ = extractor.extract_delta_batch(skip=0, top=batch_size)
             return raw_docs
 
-        raw_docs = execute_with_retry(fetch, max_retries=3, correlation_id=corr_id)
+        raw_docs = await asyncio.to_thread(
+            execute_with_retry, fetch, max_retries=3, correlation_id=corr_id
+        )
         last_extracted_docs = raw_docs
         circuit_breaker.record_success()
-    except Exception as e:
+    except (Exception, asyncio.CancelledError) as e:
         circuit_breaker.record_failure()
+        if isinstance(e, asyncio.CancelledError):
+            raise
         dlq.push({"batch_size": batch_size}, str(e), attempts=3, correlation_id=corr_id)
         raise HTTPException(status_code=502, detail=f"SAP Gateway Communication Failure: {str(e)}")
 

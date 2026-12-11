@@ -105,7 +105,7 @@ class CircuitBreaker:
         self.recovery_time = recovery_time_seconds
         self.failure_count = 0
         self.state = "CLOSED"  # CLOSED, OPEN, HALF_OPEN
-        self.last_state_change = time.time()
+        self.last_state_change = time.monotonic()
         self.simulated_failure_active = False
 
     def record_success(self):
@@ -115,9 +115,9 @@ class CircuitBreaker:
 
     def record_failure(self):
         self.failure_count += 1
-        if self.failure_count >= self.failure_threshold:
+        if self.state == "HALF_OPEN" or self.failure_count >= self.failure_threshold:
             self.state = "OPEN"
-            self.last_state_change = time.time()
+            self.last_state_change = time.monotonic()
             logger.warning("[CIRCUIT BREAKER] Tripped to OPEN state! Downstream calls blocked.")
 
     def force_trip(self, enable_simulation: bool = True):
@@ -125,7 +125,7 @@ class CircuitBreaker:
         self.simulated_failure_active = enable_simulation
         self.state = "OPEN"
         self.failure_count = self.failure_threshold
-        self.last_state_change = time.time()
+        self.last_state_change = time.monotonic()
         logger.warning("[CIRCUIT BREAKER] Fault injection activated: Breaker forced OPEN.")
 
     def reset(self):
@@ -133,7 +133,7 @@ class CircuitBreaker:
         self.simulated_failure_active = False
         self.failure_count = 0
         self.state = "CLOSED"
-        self.last_state_change = time.time()
+        self.last_state_change = time.monotonic()
         logger.info("[CIRCUIT BREAKER] Circuit breaker manually reset to CLOSED.")
 
     def can_execute(self) -> bool:
@@ -142,13 +142,11 @@ class CircuitBreaker:
         if self.state == "CLOSED":
             return True
         if self.state == "OPEN":
-            if time.time() - self.last_state_change > self.recovery_time:
+            if time.monotonic() - self.last_state_change >= self.recovery_time:
                 self.state = "HALF_OPEN"
                 logger.info("[CIRCUIT BREAKER] Entering HALF_OPEN canary trial.")
                 return True
             return False
-        if self.state == "HALF_OPEN":
-            return True
         return False
 
 def execute_with_retry(
